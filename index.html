@@ -1026,11 +1026,27 @@
                                                 <i class="fa-solid fa-mobile-screen"></i> Vào chơi thử bằng PIN này
                                             </button>
                                         </div>
+
+                                        <!-- Public Link Override / Diagnostic Box for QR -->
+                                        <div id="live-qr-url-warning" class="hidden p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-left space-y-2">
+                                            <div class="text-[11px] text-amber-200 font-semibold leading-snug">
+                                                <i class="fa-solid fa-triangle-exclamation text-amber-400 mr-1"></i>
+                                                <span id="live-qr-warning-text">Trang đang chạy ở link nội bộ/xem trước nên điện thoại không mở được QR. Hãy dán link GitHub Pages / Netlify của cô vào ô dưới:</span>
+                                            </div>
+                                            <div class="flex gap-1.5">
+                                                <input id="input-custom-public-url" type="url" placeholder="https://ten-co.github.io/domino-hoahoc/"
+                                                    class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-navy-950 border border-amber-400/50 text-xs text-white outline-none focus:border-cyan-400">
+                                                <button type="button" onclick="AdminController.applyCustomPublicUrl()"
+                                                    class="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-navy-950 text-xs font-black shrink-0">
+                                                    Tạo lại QR
+                                                </button>
+                                            </div>
+                                        </div>
                                     </div>
 
                                     <!-- Real QR Box -->
-                                    <div class="shrink-0 bg-white p-3 rounded-2xl shadow-lg text-center">
-                                        <div id="live-qr-container" class="w-32 h-32 flex items-center justify-center"></div>
+                                    <div class="shrink-0 bg-white p-3.5 rounded-2xl shadow-lg text-center">
+                                        <div id="live-qr-container" class="w-36 h-36 flex items-center justify-center bg-white"></div>
                                         <div class="text-[10px] font-black text-slate-800 mt-1.5 uppercase">Quét QR để chơi</div>
                                         <button type="button" onclick="AdminController.openBigQRModal()"
                                             class="mt-1.5 w-full py-1 px-2 rounded-lg bg-navy-900 hover:bg-navy-700 text-cyan-300 text-[10px] font-bold flex items-center justify-center gap-1 transition">
@@ -1256,7 +1272,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, getDoc, setDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         /* ===================================================================
            1. CHEMICAL NOTATION FORMATTER & CORE UTILITIES
@@ -1667,6 +1683,7 @@
             user: null,
             bc: null,
             appId: 'domino-hoa-hoc-thpt',
+            readyPromise: null,
 
             games: [],
             rooms: [],
@@ -1710,6 +1727,8 @@
             },
 
             async init() {
+                let markReady;
+                this.readyPromise = new Promise(resolve => { markReady = resolve; });
                 try {
                     const customConfig = window.__teacher_firebase_config || null;
                     const envConfig = (typeof __firebase_config !== 'undefined' && __firebase_config)
@@ -1743,6 +1762,8 @@
                     console.error('Firebase init fallback:', err);
                     this.initMemoryFallback('Chế độ In-Memory (kiểm tra Anonymous Auth & Firestore Rules)');
                     UI.toast('Chưa kết nối được Cloud Firebase — hãy kiểm tra đã bật Anonymous Auth và Firestore ở chế độ Test Mode chưa nhé!', 'warning');
+                } finally {
+                    if (markReady) markReady();
                 }
             },
 
@@ -1887,7 +1908,12 @@
             async saveGame(gameObj) {
                 const payload = { ...gameObj, updatedAt: Date.now() };
                 if (this.mode === 'firebase' && this.user) {
-                    await setDoc(this.docRef('domino_games', payload.id), payload);
+                    try {
+                        await setDoc(this.docRef('domino_games', payload.id), payload);
+                    } catch (err) {
+                        console.error('Firestore saveGame error:', err);
+                        UI.toast('Lỗi lưu bộ Domino lên Firebase (kiểm tra Firestore Rules).', 'error');
+                    }
                 } else {
                     const idx = this.games.findIndex(g => g.id === payload.id);
                     if (idx >= 0) this.games[idx] = payload;
@@ -1899,7 +1925,12 @@
 
             async deleteGame(gameId) {
                 if (this.mode === 'firebase' && this.user) {
-                    await deleteDoc(this.docRef('domino_games', gameId));
+                    try {
+                        await deleteDoc(this.docRef('domino_games', gameId));
+                    } catch (err) {
+                        console.error('Firestore deleteGame error:', err);
+                        UI.toast('Lỗi xóa bộ Domino trên Firebase.', 'error');
+                    }
                 } else {
                     this.games = this.games.filter(g => g.id !== gameId);
                     this.bc?.postMessage({ type: 'DELETE_GAME', gameId });
@@ -1909,12 +1940,19 @@
 
             async saveRoom(roomObj) {
                 const payload = { ...roomObj, updatedAt: Date.now() };
+                // Optimistically cache in local array so UI updates immediately
+                const idx = this.rooms.findIndex(r => r.pin === payload.pin);
+                if (idx >= 0) this.rooms[idx] = payload;
+                else this.rooms.unshift(payload);
+
                 if (this.mode === 'firebase' && this.user) {
-                    await setDoc(this.docRef('game_rooms', payload.pin), payload);
+                    try {
+                        await setDoc(this.docRef('game_rooms', payload.pin), payload);
+                    } catch (err) {
+                        console.error('Firestore saveRoom error:', err);
+                        UI.toast('Không thể ghi phòng lên Firebase! Hãy kiểm tra Firestore Rules đang cho phép đọc/ghi.', 'error');
+                    }
                 } else {
-                    const idx = this.rooms.findIndex(r => r.pin === payload.pin);
-                    if (idx >= 0) this.rooms[idx] = payload;
-                    else this.rooms.unshift(payload);
                     this.bc?.postMessage({ type: 'UPSERT_ROOM', payload });
                     this.notify();
                 }
@@ -1922,23 +1960,66 @@
 
             async saveSession(sessionObj) {
                 const payload = { ...sessionObj, lastUpdated: Date.now() };
+                const idx = this.sessions.findIndex(s => s.id === payload.id);
+                if (idx >= 0) this.sessions[idx] = payload;
+                else this.sessions.push(payload);
+
                 if (this.mode === 'firebase' && this.user) {
-                    await setDoc(this.docRef('game_sessions', payload.id), payload);
+                    try {
+                        await setDoc(this.docRef('game_sessions', payload.id), payload);
+                    } catch (err) {
+                        console.error('Firestore saveSession error:', err);
+                    }
                 } else {
-                    const idx = this.sessions.findIndex(s => s.id === payload.id);
-                    if (idx >= 0) this.sessions[idx] = payload;
-                    else this.sessions.push(payload);
                     this.bc?.postMessage({ type: 'UPSERT_SESSION', payload });
                     this.notify();
                 }
             },
 
             getGameById(id) {
-                return this.games.find(g => g.id === id) || null;
+                return this.games.find(g => g.id === id) || DEFAULT_DOMINO_GAMES.find(g => g.id === id) || null;
             },
             getRoomByPin(pin) {
                 const clean = String(pin || '').trim().toUpperCase();
                 return this.rooms.find(r => String(r.pin).toUpperCase() === clean) || null;
+            },
+            async fetchRoomByPin(pin) {
+                if (this.readyPromise) await this.readyPromise;
+                const clean = String(pin || '').trim().toUpperCase();
+                let room = this.getRoomByPin(clean);
+                if (room) return room;
+
+                if (this.mode === 'firebase' && this.db) {
+                    try {
+                        const snap = await getDoc(this.docRef('game_rooms', clean));
+                        if (snap.exists()) {
+                            room = { id: snap.id, ...snap.data() };
+                            this.rooms.unshift(room);
+                            return room;
+                        }
+                    } catch (err) {
+                        console.error('Direct fetchRoomByPin error:', err);
+                    }
+                }
+                return null;
+            },
+            async fetchGameById(gameId) {
+                let game = this.getGameById(gameId);
+                if (game) return game;
+
+                if (this.mode === 'firebase' && this.db) {
+                    try {
+                        const snap = await getDoc(this.docRef('domino_games', gameId));
+                        if (snap.exists()) {
+                            game = { id: snap.id, ...snap.data() };
+                            this.games.push(game);
+                            return game;
+                        }
+                    } catch (err) {
+                        console.error('Direct fetchGameById error:', err);
+                    }
+                }
+                return null;
             }
         };
 
@@ -2094,13 +2175,14 @@
                     return;
                 }
 
-                const room = Store.getRoomByPin(pin);
+                // Direct Firestore lookup fallback prevents "not found" if student taps Join while still syncing
+                const room = await Store.fetchRoomByPin(pin);
                 if (!room) {
                     UI.toast(`Không tìm thấy phòng chơi có mã PIN "${pin}". Vui lòng kiểm tra lại!`, 'error');
                     return;
                 }
 
-                const game = Store.getGameById(room.gameId);
+                const game = await Store.fetchGameById(room.gameId);
                 if (!game) {
                     UI.toast('Bộ Domino của phòng này không tồn tại.', 'error');
                     return;
@@ -2889,6 +2971,8 @@
             currentTab: 'live',
             selectedRoomPin: null,
             editingGameDraft: null,
+            customPublicBaseUrl: '',
+            lastRenderedQrKey: null,
 
             handleLogin(e) {
                 e.preventDefault();
@@ -2982,6 +3066,9 @@
                     return;
                 }
 
+                // Ensure selected game is synced to Firestore so students always find it immediately
+                await Store.saveGame(game);
+
                 const pin = generateRoomPin();
                 const room = {
                     pin,
@@ -3005,18 +3092,124 @@
 
                 await Store.saveRoom(room);
                 this.selectedRoomPin = pin;
+                this.lastRenderedQrKey = null;
                 UI.toast(`Đã tạo phòng Live thành công! Mã PIN: ${pin}`, 'success');
                 this.renderLiveTab();
             },
 
             selectLiveRoom(pin) {
                 this.selectedRoomPin = pin;
+                this.lastRenderedQrKey = null;
                 this.renderLiveTab();
             },
 
+            isPublicScannableURL(urlStr) {
+                if (!urlStr) return false;
+                try {
+                    const u = new URL(urlStr);
+                    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+                    // Detect internal preview/sandbox/local links that phones cannot open
+                    if (/usercontent\.goog|gemini\.google\.com|about:|blob:|file:|localhost|127\.0\.0\.1/i.test(u.href)) {
+                        return false;
+                    }
+                    return u.href.length <= 220;
+                } catch (e) {
+                    return false;
+                }
+            },
+
             getRoomJoinURL(pin) {
-                const base = window.location.href.split('?')[0];
-                return `${base}?pin=${encodeURIComponent(pin)}`;
+                const cleanPin = encodeURIComponent(String(pin || '').trim());
+                if (this.customPublicBaseUrl) {
+                    const base = this.customPublicBaseUrl.split('?')[0].split('#')[0];
+                    return `${base}?pin=${cleanPin}`;
+                }
+                try {
+                    const u = new URL(window.location.href);
+                    if (u.protocol === 'http:' || u.protocol === 'https:') {
+                        return `${u.origin}${u.pathname}?pin=${cleanPin}`;
+                    }
+                } catch (e) {}
+                const fallbackBase = window.location.href.split('?')[0].split('#')[0];
+                return `${fallbackBase}?pin=${cleanPin}`;
+            },
+
+            applyCustomPublicUrl() {
+                const input = document.getElementById('input-custom-public-url');
+                const raw = (input?.value || '').trim();
+                if (!raw) {
+                    this.customPublicBaseUrl = '';
+                    this.lastRenderedQrKey = null;
+                    this.renderLiveTab();
+                    UI.toast('Đã quay về đường link mặc định của trang.', 'info');
+                    return;
+                }
+                const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+                try {
+                    const u = new URL(normalized);
+                    this.customPublicBaseUrl = `${u.origin}${u.pathname}`;
+                    this.lastRenderedQrKey = null;
+                    this.renderLiveTab();
+                    UI.toast('Đã cập nhật đường link công khai và tạo lại mã QR mới!', 'success');
+                } catch (e) {
+                    UI.toast('Đường link chưa đúng định dạng (ví dụ: https://ten-co.github.io/domino-hoahoc/).', 'error');
+                }
+            },
+
+            /**
+             * Bulletproof QR renderer:
+             * - Uses CorrectLevel.L for crisp, wide squares that scan easily from across a classroom
+             *   and avoids the notorious qrcodejs code-length-overflow bug on medium/long URLs.
+             * - Enforces pure black-on-white contrast with fallback to QR image API if local canvas fails.
+             */
+            renderSafeQR(containerEl, url, size = 136) {
+                if (!containerEl) return;
+                containerEl.innerHTML = '';
+
+                const renderFallbackImg = () => {
+                    const img = document.createElement('img');
+                    img.alt = 'QR Tham gia phòng chơi';
+                    img.width = size;
+                    img.height = size;
+                    img.className = 'block w-full h-full object-contain';
+                    img.src = `https://api.qrserver.com/v1/create-qr-code/?size=${size * 2}x${size * 2}&ecc=L&margin=8&data=${encodeURIComponent(url)}`;
+                    img.onerror = () => {
+                        containerEl.innerHTML = `<div class="p-2 text-[11px] font-black text-navy-900 leading-tight">Không tạo được QR<br>Nhập PIN trực tiếp</div>`;
+                    };
+                    containerEl.innerHTML = '';
+                    containerEl.appendChild(img);
+                };
+
+                try {
+                    if (typeof QRCode === 'undefined' || !url || url.length > 260) {
+                        renderFallbackImg();
+                        return;
+                    }
+                    new QRCode(containerEl, {
+                        text: url,
+                        width: size,
+                        height: size,
+                        colorDark: '#000000',
+                        colorLight: '#FFFFFF',
+                        correctLevel: QRCode.CorrectLevel.L
+                    });
+                    // Ensure rendered canvas/img scales crisply inside container
+                    const canvas = containerEl.querySelector('canvas');
+                    const img = containerEl.querySelector('img');
+                    if (canvas) {
+                        canvas.style.width = '100%';
+                        canvas.style.height = '100%';
+                        canvas.style.imageRendering = 'pixelated';
+                    }
+                    if (img) {
+                        img.style.width = '100%';
+                        img.style.height = '100%';
+                        img.style.imageRendering = 'pixelated';
+                    }
+                } catch (err) {
+                    console.warn('Local QRCode error, switching to fallback QR renderer:', err);
+                    renderFallbackImg();
+                }
             },
 
             copyRoomPin() {
@@ -3032,12 +3225,14 @@
                 const pin = this.selectedRoomPin;
                 const url = this.getRoomJoinURL(pin);
                 const room = Store.getRoomByPin(pin);
+                const scannable = this.isPublicScannableURL(url);
                 UI.openModal(
                     `<i class="fa-solid fa-qrcode text-amber-400"></i> CHIẾU MÃ QR THAM GIA PHÒNG LIVE`,
                     `<div class="flex flex-col items-center text-center space-y-4 py-2">
                         <div class="text-sm font-bold text-cyan-300">${escapeHTML(room?.gameTitle || 'Domino Hóa Học')}</div>
+                        ${!scannable ? `<div class="text-xs font-bold text-amber-200 bg-amber-500/20 border border-amber-400/50 px-4 py-2 rounded-xl max-w-md"><i class="fa-solid fa-triangle-exclamation text-amber-400 mr-1"></i>Link hiện tại là link nội bộ/xem trước. Hãy mở web qua đường link GitHub Pages / Netlify để học sinh quét QR vào ngay!</div>` : ''}
                         <div class="bg-white p-5 rounded-3xl shadow-2xl">
-                            <div id="big-qr-modal-box" class="w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center"></div>
+                            <div id="big-qr-modal-box" class="w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center bg-white"></div>
                         </div>
                         <div class="space-y-1">
                             <div class="text-xs font-bold uppercase text-slate-400">Mã PIN lớp học</div>
@@ -3048,17 +3243,7 @@
                 );
                 setTimeout(() => {
                     const box = document.getElementById('big-qr-modal-box');
-                    if (box && typeof QRCode !== 'undefined') {
-                        box.innerHTML = '';
-                        new QRCode(box, {
-                            text: url,
-                            width: 268,
-                            height: 268,
-                            colorDark: '#0B162C',
-                            colorLight: '#FFFFFF',
-                            correctLevel: QRCode.CorrectLevel.M
-                        });
-                    }
+                    this.renderSafeQR(box, url, 268);
                 }, 40);
             },
 
@@ -3100,7 +3285,6 @@
                 UI.toast(room.allowReplay ? 'Đã bật quyền chơi lại.' : 'Đã tắt quyền chơi lại.', 'info');
             },
 
-            lastRenderedQrPin: null,
             renderLiveTab() {
                 const listEl = document.getElementById('admin-rooms-list');
                 if (Store.rooms.length === 0) {
@@ -3170,16 +3354,22 @@
                     ? '<i class="fa-solid fa-rotate-right"></i> Chơi lại: BẬT'
                     : '<i class="fa-solid fa-ban"></i> Chơi lại: TẮT';
 
-                if (this.lastRenderedQrPin !== room.pin) {
-                    this.lastRenderedQrPin = room.pin;
-                    const qrBox = document.getElementById('live-qr-container');
-                    qrBox.innerHTML = '';
-                    const url = this.getRoomJoinURL(room.pin);
-                    if (typeof QRCode !== 'undefined') {
-                        new QRCode(qrBox, { text: url, width: 124, height: 124, colorDark: '#0B162C', colorLight: '#FFFFFF', correctLevel: QRCode.CorrectLevel.M });
-                    } else {
-                        qrBox.innerHTML = `<div class="text-xs font-black text-navy-900">PIN: ${room.pin}</div>`;
+                const url = this.getRoomJoinURL(room.pin);
+                const scannable = this.isPublicScannableURL(url);
+                const warnBox = document.getElementById('live-qr-url-warning');
+                if (warnBox) {
+                    warnBox.classList.toggle('hidden', scannable);
+                    const inputCustom = document.getElementById('input-custom-public-url');
+                    if (inputCustom && !inputCustom.value && this.customPublicBaseUrl) {
+                        inputCustom.value = this.customPublicBaseUrl;
                     }
+                }
+
+                const qrKey = `${room.pin}|${url}`;
+                if (this.lastRenderedQrKey !== qrKey) {
+                    this.lastRenderedQrKey = qrKey;
+                    const qrBox = document.getElementById('live-qr-container');
+                    this.renderSafeQR(qrBox, url, 136);
                 }
 
                 const roomSessions = Store.sessions
